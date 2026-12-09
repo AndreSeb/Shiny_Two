@@ -1,0 +1,17 @@
+# Secrets et données locales
+.Renviron
+.env
+Version_Two_alpha/donnees_app/
+
+# Fichiers R / Positron
+.Rhistory
+.RData
+.Rproj.user/
+*.Rcheck/
+rsconnect/
+
+# Sorties générées
+*.html
+*_files/
+*.pdf
+*.zip

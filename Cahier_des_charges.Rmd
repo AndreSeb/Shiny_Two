@@ -1,0 +1,313 @@
+---
+title: "Cahier des charges — Application Shiny d'analyse d'une grille d'évaluation descriptive"
+subtitle: "Version de travail"
+date: "9 décembre 2026"
+lang: fr
+output:
+  html_document:
+    toc: true
+    toc_float: true
+    number_sections: false
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = FALSE)
+```
+
+
+## 1. Objet
+
+Développer une application **R Shiny** qui, à partir des résultats d'une tâche d'évaluation corrigée au moyen d'une **échelle descriptive (ED)**, permet :
+
+1. de vérifier la structure du fichier et de préparer les données ;
+2. d'évaluer la qualité de la tâche et de la grille selon la **théorie classique des tests (TCT)** ;
+3. de l'évaluer selon la **théorie de la réponse aux items (TRI)** ;
+4. de diagnostiquer chacun des items (critères d'évaluation) de la grille ;
+5. de produire les scores des étudiants ;
+6. de produire un **rapport sur la qualité**, puis un **rapport pour la personne enseignante**, des **rapports individuels pour chaque personne étudiante** et un fichier de résultats (ODS/XLSX).
+
+L'application est organisée en **assistant par étapes (étapes 0 à 5)** : une barre de progression indique où en est l'utilisateur, et des boutons « Précédent » / « Suivant » le guident d'une étape à l'autre (voir la section 5).
+
+### Vue d'ensemble du processus
+
+```{r processus, out.width="100%", fig.cap="Processus d'analyse d'une tâche évaluée au moyen d'une échelle descriptive"}
+knitr::include_graphics("images/processus.png")
+```
+
+**Périmètre de l'application** (cadre pointillé) : la **tâche** et la **collecte des observations** se font en dehors de l'application. L'application commence au **dépôt des données** et couvre la suite :
+
+| Bloc du schéma | Étape(s) de l'application |
+|---|---|
+| Dépôt des données | Étape 0 (téléversement du fichier) |
+| Vérification de la conformité des données | Étape 0 (structure, cas problèmes, préparation) |
+| Analyses — TCT et TRI | Étapes 1 à 4 |
+| Rapport sur la qualité | Étape 5 (synthèse et décision) |
+| Rapport pour la personne enseignante | Étape 5 (rapport PDF et fichier ODS/XLSX) |
+| Rapports pour chaque personne étudiante | Étape 5 (rapports individuels) |
+
+**Boucles de rétroaction** (flèches pointillées) : le processus n'est pas linéaire.
+
+- **Bleu, correction des données** : la vérification de conformité ou les analyses peuvent révéler un problème dans les données (erreur de saisie, code invalide, structure incorrecte). L'utilisateur retourne alors au **dépôt** pour téléverser un fichier corrigé.
+- **Vert, révision à partir du rapport sur la qualité** : au vu du rapport, l'utilisateur peut retourner au **dépôt** (fichier corrigé), à la **vérification de conformité** (autres décisions d'exclusion ou de conservation) ou aux **analyses** (autres réglages) avant de produire les rapports finaux.
+- **Violet, amélioration de la tâche** : le rapport sur la qualité alimente la **révision de la tâche et de la grille** pour une prochaine passation. Cette boucle sort de l'application ; celle-ci doit donc fournir des recommandations de révision exploitables (voir l'étape 5).
+
+## 2. Utilisateurs et contexte
+
+- **Utilisateurs visés** : enseignants, conseillers pédagogiques et chercheurs qui veulent analyser la qualité d'une grille d'évaluation critériée.
+- **Niveau attendu** : aucune connaissance de R n'est nécessaire. L'application doit vulgariser les indicateurs (TCT, TRI) et signaler les problèmes par des drapeaux 🚩.
+- **Unité d'analyse** : **une tâche = un fichier d'observations**.
+
+## 3. Données d'entrée
+
+| Élément | Exigence |
+|---|---|
+| Formats acceptés | `.xlsx`, `.xls`, `.ods`, `.csv` (détection automatique du séparateur et de l'encodage) |
+| Lignes | Un étudiant par ligne |
+| Colonnes | Identifiant de l'étudiant, groupe (optionnel), puis un critère d'évaluation (CE) par colonne |
+| Métadonnées | Rattachement de chaque CE à une compétence, intitulés des critères et des niveaux (dans une feuille dédiée ou saisis dans l'application) |
+| Codage des niveaux | Numérique (0–4, 1–5, …) ou alphabétique (A–E, « Excellent »…) ; à recoder en entiers ordonnés |
+
+> **À fournir :** un fichier modèle (gabarit Excel/ODS) téléchargeable depuis l'application.
+
+---
+
+## 4. Exigences fonctionnelles
+
+### Étape 0 — Premier passage : structure et préparation des données
+
+**Entrée :** le fichier d'observations.
+
+**Vérification de l'échelle.** L'application détecte ou demande à l'utilisateur :
+
+- le nombre d'étudiants ;
+- le nombre de compétences ;
+- le nombre de critères d'évaluation (CE) ;
+- le nombre de niveaux par CE ;
+- le type de codage des niveaux (numérique, alphabétique, libellé) ;
+- les intitulés des compétences, des critères et des niveaux ;
+- le nombre de groupes.
+
+**Préparation des données :**
+
+- conversion des résultats en format analysable (niveaux recodés en entiers ordonnés à partir de 0) ;
+- **identification de tous les cas problèmes**, côté étudiants comme côté critères (voir le tableau ci-dessous) ;
+- gestion des données manquantes : comptage par étudiant et par CE, puis choix de la stratégie (exclusion de l'étudiant, conservation en `NA` pour la TRI, imputation).
+
+**Cas problèmes à identifier :**
+
+| Cible | Cas problème | Pourquoi c'est un problème |
+|---|---|---|
+| Étudiant | Score de 0 % (niveau minimal à tous les CE) | Aucune information sur sa position ; θ non estimable en maximum de vraisemblance |
+| Étudiant | Score de 100 % (niveau maximal à tous les CE) | Même raison |
+| Étudiant | Toutes les réponses manquantes ou taux de manquants élevé (seuil paramétrable) | Score peu fiable |
+| Étudiant | Identifiant en double ou absent | Risque de doublon ou de confusion |
+| Critère | Tous les étudiants au niveau minimal (0 %) | Variance nulle : CE non analysable (TCT et TRI) |
+| Critère | Tous les étudiants au niveau maximal (100 %) | Même raison |
+| Critère | Tous les étudiants au même niveau intermédiaire | Même raison |
+| Critère | Niveau(x) jamais utilisé(s) ou très peu utilisé(s) (seuil paramétrable) | Seuils TRI non estimables ou instables ; regroupement de niveaux à envisager |
+| Critère | Taux de manquants élevé (seuil paramétrable) | Estimations instables |
+| Les deux | Valeur hors de l'échelle (code inconnu, niveau inexistant) | Erreur de saisie à corriger |
+
+Chaque cas problème est **signalé** (🚩) dans une liste qui précise l'étudiant ou le CE, le type de problème et la valeur observée. L'utilisateur décide ensuite, cas par cas ou globalement, de **l'exclure ou de le conserver**. Les décisions sont consignées dans le rapport de structure.
+
+> **Règle absolue : l'application ne retire jamais un étudiant ou un critère sans le demander.** Toute exclusion passe par une demande explicite de confirmation, qui nomme les étudiants ou les CE concernés. Par défaut, tous les cas sont **conservés**. Une exclusion peut être annulée à tout moment.
+
+L'identification est **itérative** : exclure un critère peut créer de nouveaux étudiants à 0 % ou à 100 %, et inversement. Les vérifications sont donc relancées après chaque exclusion confirmée. Les nouveaux cas sont signalés à leur tour et soumis à la même confirmation ; ils ne sont jamais retirés en cascade automatiquement.
+
+**Sorties :**
+
+- un **rapport de structure de l'ED** (à l'écran et téléchargeable) ;
+- un **diagnostic de qualité de l'échelle** : niveaux jamais utilisés, distribution des niveaux par CE, taux de données manquantes ;
+- un **jeu de données prêt pour l'analyse**, exportable en Excel ou conservé en mémoire sous forme de `data.frame` (au choix de l'utilisateur). Ce jeu de données unique alimente **à la fois** l'analyse TCT (étape 1) et l'analyse TRI (étape 2) : les deux analyses portent ainsi sur exactement les mêmes données préparées.
+
+**Critère d'acceptation :** un fichier conforme au gabarit est lu sans intervention. Un fichier non conforme produit un message d'erreur clair qui indique la ligne ou la colonne fautive.
+
+### Étape 1 — Qualité de la tâche et de la grille : TCT
+
+- Générer le **tableau TCT** par CE : moyenne, écart-type, indice de difficulté (moyenne / score maximal), corrélation item-total corrigée (discrimination), alpha de Cronbach si le CE est retiré.
+- Calculer l'**alpha de Cronbach** (et, idéalement, l'oméga) global et par compétence.
+- Générer un **bilan TCT** avec drapeaux 🚩 :
+  - CE trop facile ou trop difficile (seuils paramétrables, par exemple difficulté > 0,90 ou < 0,20) ;
+  - discrimination faible (par exemple r corrigé < 0,20) ;
+  - CE dont le retrait augmente l'alpha.
+- Affichage **à l'écran** et dans un **rapport TCT** téléchargeable.
+- Boutons « Précédent » / « Suivant » (« Suivant » actif une fois l'étape validée).
+
+**Objectif :** permettre d'identifier les faiblesses potentielles de la tâche et de la grille avant la modélisation TRI.
+
+### Étape 2 — Qualité de la tâche et de la grille : TRI
+
+- Modélisation polytomique avec **`mirt`** : **modèle à réponse graduée de Samejima (GRM)**, `itemtype = "graded"`. Chaque CE a un paramètre de discrimination (a) et un seuil (b) entre chaque paire de niveaux consécutifs.
+- **Structure multidimensionnelle : une dimension par compétence.**
+  - Modèle confirmatoire à structure simple : chaque CE ne sature que sur la dimension de sa compétence. La structure est générée automatiquement à partir du rattachement CE → compétence établi à l'étape 0 (`mirt.model()`).
+  - Les dimensions sont **corrélées** : les corrélations entre compétences sont estimées et affichées, avec leur IC.
+  - Si la grille ne compte qu'une seule compétence, le modèle est unidimensionnel.
+  - **Garde-fous** (signalés 🚩, sans rien modifier automatiquement) : compétence mesurée par moins de 3 CE (dimension mal identifiée) ; effectif faible par rapport au nombre de paramètres ; corrélation entre deux compétences très élevée (par exemple > 0,90), ce qui suggère qu'elles ne se distinguent pas empiriquement ; non-convergence.
+  - **Estimation** : EM avec quadrature jusqu'à 3 dimensions. Au-delà, une méthode adaptée au nombre de dimensions (QMCEM ou MHRM), avec un avertissement sur le temps de calcul.
+  - **Comparaison facultative** avec le modèle unidimensionnel (AIC, BIC, test du rapport de vraisemblance), pour documenter si la distinction entre compétences est justifiée par les données.
+- Estimation des paramètres d'items avec leurs **erreurs-types (SE)** et leurs **intervalles de confiance (IC)**.
+- Indices d'ajustement des items :
+  - **S-X²** (Orlando et Thissen), l'indice de référence pour le GRM, avec la valeur p ajustée pour comparaisons multiples ;
+  - **Infit / Outfit**, en complément, avec des seuils indicatifs (par exemple 0,7–1,3). Ces seuils viennent de la tradition Rasch : il faut les lire avec prudence dans le GRM.
+- Ajustement global du modèle : M2, RMSEA, CFI/TLI lorsque c'est calculable.
+- Si un indice d'ajustement des items n'est pas calculable pour le modèle multidimensionnel, il est calculé sur un GRM unidimensionnel par compétence, ce qui est équivalent pour une structure simple, et l'application le précise.
+- Courbe d'information et fidélité marginale **par compétence**.
+- Boutons « Précédent » / « Suivant » (« Suivant » actif une fois l'étape validée).
+
+### Étape 3 — Qualité des items de la grille : TRI
+
+- **Courbes caractéristiques (CCI)** CE par CE : sélection du CE dans une liste (regroupés par compétence), avec courbes par catégorie et courbe d'information de l'item, tracées en fonction du θ de **sa** compétence.
+- **Analyse des items problématiques 🚩** : discrimination faible (a), seuils (b) trop rapprochés, niveau qui n'est jamais le plus probable à aucun point de l'échelle θ (catégorie peu informative), seuils extrêmes (CE trop facile ou trop difficile), mauvais ajustement (S-X², Infit/Outfit), catégories peu utilisées.
+- *Remarque :* dans le GRM, les seuils sont ordonnés par construction. Il n'y a donc pas de « seuils désordonnés » comme dans le modèle à crédit partiel. Un problème de progression des niveaux se repère plutôt par des seuils trop rapprochés ou par une catégorie qui n'est jamais dominante dans les CCI.
+- **Fonctionnement différentiel des items (FDI / DIF) selon le groupe**, *seulement si des groupes ont été identifiés à l'étape 0* (sinon cette section est masquée et l'application indique pourquoi) :
+  - Objectif : vérifier si un CE fonctionne différemment selon le groupe, à compétence égale (θ égal). C'est le cas, par exemple, d'un critère plus sévère dans un groupe que dans un autre pour des étudiants de même niveau.
+  - Méthode : GRM multigroupe avec `mirt::multipleGroup()`, qui conserve la structure d'une dimension par compétence. Les CE sont testés avec `mirt::DIF()` (test du rapport de vraisemblance, items d'ancrage, correction pour comparaisons multiples). Le FDI peut toucher la discrimination (a), les seuils (b) ou les deux.
+  - Plus de deux groupes : un test global, puis des comparaisons par paires pour les CE signalés.
+  - Taille d'effet : un FDI statistiquement significatif n'est pas forcément important. L'application rapporte une taille d'effet (par exemple, l'écart entre les scores attendus des groupes à θ égal) et la représente graphiquement (CCI superposées par groupe).
+  - Garde-fous (🚩, sans rien modifier automatiquement) : groupe à faible effectif (seuil paramétrable, par exemple < 100 étudiants), dans lequel l'analyse est peu fiable ; niveau jamais utilisé dans un groupe ; non-convergence. Si les effectifs sont trop faibles, l'analyse peut quand même être lancée, avec un avertissement.
+  - Les CE présentant un FDI sont **signalés, jamais retirés** automatiquement.
+- Synthèse des CE à réviser, avec une courte explication en langage clair (y compris les CE présentant un FDI).
+- Boutons « Précédent » / « Suivant » (« Suivant » actif une fois l'étape validée).
+
+### Étape 4 — Génération des scores des étudiants
+
+- **Heatmap étudiants × CE** (niveaux obtenus), triable par score et filtrable par groupe.
+- **Cases à cocher** pour choisir les formats de scores totaux :
+  - score brut ;
+  - pourcentage ;
+  - score par compétence ;
+  - score TRI **par compétence** (θ de chaque dimension, estimation EAP) avec son erreur-type ;
+  - score TRI remis à l'échelle (par exemple sur 100).
+- Tableau des scores consultable à l'écran.
+- Boutons « Précédent » / « Suivant » (« Suivant » mène à l'étape 5).
+
+### Étape 5 — Rapports
+
+#### Étape 5.1 — Rapport sur la qualité (synthèse et décision)
+
+- **Synthèse** à l'écran de tous les 🚩 des étapes 0 à 4 : cas problèmes, décisions d'exclusion ou de conservation, CE problématiques en TCT et en TRI, FDI par groupe, constats de l'assistant d'interprétation.
+- **Recommandations de révision** de la tâche et de la grille pour une prochaine passation (boucle violette), par exemple : reformuler un descripteur, fusionner deux niveaux, revoir un critère trop facile.
+- **Point de décision** :
+  - *Revenir en arrière* (boucles bleue et verte) : retour au dépôt (nouveau fichier), à la vérification de conformité ou aux analyses. Les étapes touchées sont marquées « à recalculer ».
+  - *Produire les rapports* : passage aux étapes 5.2 et 5.3.
+- Les rapports finaux ne peuvent être produits que si aucune étape n'est marquée « à recalculer ».
+
+#### Étape 5.2 — Rapport pour la personne enseignante
+
+- **Sélection des éléments** à inclure dans le rapport PDF (cases à cocher) : structure de l'ED, rapport sur la qualité et recommandations de révision, bilan TCT, résultats TRI, CCI, items problématiques, FDI par groupe (si des groupes sont identifiés), heatmap, scores.
+- **Génération du rapport PDF**, paramétré à partir des choix de l'utilisateur.
+- **Génération d'un fichier ODS/XLSX** contenant au minimum les feuilles « Données préparées », « TCT », « Paramètres TRI » et « Scores étudiants », ainsi qu'une feuille « FDI par groupe » lorsque des groupes sont identifiés.
+
+#### Étape 5.3 — Rapports pour chaque personne étudiante
+
+- **Un rapport individuel par étudiant**, généré en lot à partir d'un même gabarit.
+- **Contenu proposé** (à valider, voir les points à clarifier) :
+  - pour chaque CE : le niveau obtenu et le **descripteur** correspondant tiré de l'ED ;
+  - un résultat par compétence, dans le ou les formats choisis à l'étape 4 ;
+  - éventuellement, la position de l'étudiant par rapport au groupe (par exemple, la médiane du groupe).
+- **Format** : PDF (un fichier par étudiant), regroupés dans une archive ZIP téléchargeable. Les fichiers sont nommés par identifiant (par exemple, `rapport_<identifiant>.pdf`).
+- **Confidentialité** : chaque rapport ne contient que les données de l'étudiant concerné. Aucune donnée d'un autre étudiant n'y figure, et seules des statistiques agrégées du groupe peuvent y apparaître.
+- **Aperçu** : l'utilisateur peut prévisualiser le rapport d'un étudiant avant de lancer la génération en lot.
+- Les étudiants exclus à l'étape 0 ne reçoivent pas de rapport par défaut. L'application en dresse la liste, et l'utilisateur peut choisir de leur produire un rapport limité aux niveaux obtenus.
+
+---
+
+## 5. Ergonomie et navigation
+
+L'application prend la forme d'un **assistant par étapes** (*stepper*) plutôt que d'onglets libres. Les étapes dépendent les unes des autres, et l'utilisateur, souvent non spécialiste, doit savoir à tout moment où il en est et ce qu'il lui reste à faire.
+
+- **Barre de progression** en haut de l'écran, avec l'état de chaque étape : ✅ terminée, ▶ en cours, 🚩 problèmes signalés, 🔒 pas encore accessible.
+- **Boutons « Précédent » et « Suivant »** en bas de chaque étape. « Suivant » ne s'active qu'une fois l'étape validée.
+- **Retour libre aux étapes terminées** : en cliquant dans la barre de progression, l'utilisateur peut revenir à n'importe quelle étape déjà faite. Si une modification en amont (par exemple, une exclusion confirmée à l'étape 0) touche les résultats, les étapes suivantes sont marquées « à recalculer ». Elles ne sont jamais recalculées ni modifiées en silence.
+- **Boucles de rétroaction** : depuis le rapport sur la qualité (étape 5.1), des boutons permettent de revenir directement au dépôt, à la vérification de conformité ou aux analyses, conformément aux boucles du schéma de processus (section 1).
+- **Mode rapide** : une fois l'étape 0 validée (elle reste obligatoire, puisque les exclusions demandent une confirmation), un bouton exécute les étapes 1 à 4 avec les réglages par défaut et mène directement au rapport sur la qualité (étape 5). Les 🚩 détectés restent visibles dans la barre de progression.
+- **Aide contextuelle** : chaque étape commence par 2 ou 3 lignes qui expliquent son but et la façon de lire ses résultats. Des infobulles définissent les indicateurs (difficulté, discrimination, Infit/Outfit, etc.).
+
+**Mise en œuvre :** `bslib::navset_hidden()` pour les étapes (sans onglets visibles), navigation pilotée par `bslib::nav_select()` depuis les boutons et la barre de progression, et barre de progression construite en HTML/CSS.
+
+## 6. Assistant d'interprétation
+
+L'application intègre un **assistant d'interprétation** (IA étroite) qui aide l'utilisateur à comprendre les résultats et à améliorer la grille. Il comporte deux niveaux.
+
+### 6.1 Niveau 1 — Assistant à règles (activé par défaut)
+
+Un système expert déterministe, sans apprentissage automatique, traduit les combinaisons d'indicateurs en constats et en pistes d'action rédigés en langage clair.
+
+- **Fonctionnement** : une base de règles (« si … alors … ») combine les indicateurs de l'étape 0 (cas problèmes), de la TCT (difficulté, discrimination, alpha si retiré) et de la TRI (discrimination a, seuils b, S-X², Infit/Outfit, information, utilisation des catégories).
+- **Exemple** : « Le CE3 est trop facile (difficulté = 0,94) et peu discriminant (r = 0,12). Le niveau 1 n'est utilisé que par 2 étudiants. Piste : fusionner les niveaux 1 et 2, ou relever l'exigence du niveau supérieur. »
+- **Traçabilité** : chaque constat indique la règle qui l'a déclenché et les valeurs observées.
+- **Paramétrage** : les seuils des règles sont ceux des 🚩 et restent modifiables par l'utilisateur.
+- **Confidentialité** : tout est exécuté localement ; aucune donnée ne sort de l'ordinateur.
+- **Présence** : un encadré « Interprétation » apparaît dans les étapes 0 à 4, et les constats peuvent être inclus dans le rapport PDF (étape 5).
+- **Documentation** : la base de règles est documentée (règle, seuils, justification, référence méthodologique) et versionnée.
+
+### 6.2 Niveau 2 — Analyse par modèle de langage (optionnelle, désactivée par défaut)
+
+Un modèle de langage (LLM) complète le niveau 1 en analysant le **texte** de la grille, ce que les statistiques ne permettent pas.
+
+- **Fonctions** :
+  - détecter les descripteurs de niveaux qui se chevauchent, ne progressent pas ou sont vagues (« bien », « adéquat ») ;
+  - proposer une explication plausible d'un 🚩 statistique à partir des libellés (par exemple, deux seuils trop rapprochés ou un niveau jamais dominant, causés par deux niveaux formulés presque de la même façon) ;
+  - suggérer des reformulations des critères ou des descripteurs.
+- **Activation** : l'utilisateur l'active explicitement, à chaque session, après avoir lu un avis qui précise quelles informations seront transmises.
+- **Données transmises** : uniquement les **statistiques agrégées** par CE et les **libellés** de la grille (compétences, critères, niveaux). **Aucune donnée individuelle d'étudiant** (identifiant, groupe, réponses) n'est transmise. L'application affiche la requête envoyée pour que l'utilisateur puisse la vérifier.
+- **Fournisseur et modèle** : par défaut, l'**API d'Anthropic** avec le modèle **Claude Haiku 5.5** (`claude-haiku-5-5`), appelée via le package `ellmer`. Un **modèle local** (Ollama) reste possible en configuration de repli, pour les contextes où aucun envoi n'est permis. Le modèle est un paramètre de configuration : on peut en changer sans modifier le code.
+- **Clé d'API** : jamais dans le code. Elle est lue dans une variable d'environnement (`ANTHROPIC_API_KEY`, dans `.Renviron` en local ou dans les réglages du serveur si l'application est hébergée).
+- **Réponses structurées** : le LLM renvoie, pour chaque CE, un objet structuré (problème, explication, suggestion, indicateurs utilisés) plutôt que du texte libre, ce qui facilite l'affichage et la vérification.
+- **Limite d'usage : 10 $ US par mois, pour l'ensemble de l'application** (tous utilisateurs confondus).
+  - L'application calcule le coût de chaque appel à partir des jetons consommés (renvoyés par l'API) et du tarif du modèle. Tarif de Claude Haiku 5.5 : 0,10 $ US par million de jetons en entrée et 0,50 $ US par million en sortie (requêtes de moins de 100 000 jetons), à tenir à jour dans un fichier de configuration.
+  - Le cumul est **commun à toutes les sessions et à tous les utilisateurs**. Il est conservé dans un fichier partagé côté serveur, mis à jour de façon sûre lorsque plusieurs sessions écrivent en même temps (verrou d'écriture).
+  - Le compteur est **remis à zéro automatiquement le 1er de chaque mois**. Le cumul de chaque mois écoulé est archivé, pour le suivi des dépenses.
+  - Avant chaque appel, l'application estime le coût de la requête et la refuse si le budget restant ne suffit pas.
+  - L'utilisateur voit le montant dépensé et le budget restant. Un avertissement apparaît à 80 % du budget ; à 100 %, le niveau 2 est désactivé pour tous les utilisateurs jusqu'au mois suivant, et seul le niveau 1 reste disponible. Le message indique la date de réactivation.
+  - Seul l'administrateur peut changer le plafond ou remettre le compteur à zéro en cours de mois.
+  - Ordre de grandeur : une analyse de grille d'environ 20 CE coûte environ 0,002 $ US, soit plusieurs milliers d'analyses par mois pour 10 $ US.
+  - En complément du compteur de l'application, une limite est aussi fixée du côté du compte Anthropic (clé dédiée à l'application, crédits ou plafond de dépenses limités au même montant mensuel).
+- **Conformité** : l'utilisation respecte la Loi 25 (Québec) et les règles de l'UQAM sur les renseignements personnels.
+- **Rôle** : l'IA **suggère, l'utilisateur décide**. Elle ne peut ni exclure un étudiant ou un critère, ni modifier les données ou les résultats (voir la règle « aucune exclusion automatique »).
+- **Transparence** : chaque suggestion est étiquetée « Générée par IA » et affiche les indicateurs sur lesquels elle s'appuie. Si elle est incluse dans le rapport PDF, elle y reste identifiée comme telle.
+- **Robustesse** : si le service est indisponible ou que l'appel échoue, l'application continue de fonctionner avec le niveau 1 seulement.
+
+## 7. Exigences non fonctionnelles
+
+- **Langue** : interface et rapports en français.
+- **Aucune exclusion automatique** : à aucune étape (préparation, TCT, TRI, scores), l'application ne retire un étudiant ou un critère sans confirmation explicite de l'utilisateur. Cela vaut aussi lorsqu'un calcul échoue (par exemple, une non-convergence de `mirt`) : l'application signale le problème et propose des options, mais ne retire rien d'elle-même.
+- **Navigation** : assistant par étapes (voir la section 5).
+- **Paramétrage** : les seuils des drapeaux 🚩 sont modifiables dans l'application, avec des valeurs par défaut documentées.
+- **Robustesse** : l'application gère les petits effectifs (avertissement si l'effectif est insuffisant pour la TRI) et les erreurs de convergence de `mirt`.
+- **Confidentialité** : les données des étudiants sont traitées localement et ne sont pas conservées après la session. Le niveau 2 de l'assistant (optionnel) ne transmet que des statistiques agrégées et les libellés de la grille (voir la section 6.2).
+- **Reproductibilité** : les versions des packages sont figées (`renv`).
+- **Performance** : l'analyse complète d'environ 500 étudiants × 20 CE prend moins d'une minute.
+
+## 8. Architecture technique proposée
+
+| Besoin | Package(s) |
+|---|---|
+| Interface | `shiny`, `bslib` |
+| Lecture des fichiers | `readxl`, `readODS`, `readr` |
+| Manipulation | `dplyr`, `tidyr` |
+| TCT | `psych` (alpha, statistiques d'items) |
+| TRI | `mirt` |
+| Graphiques | `ggplot2`, `plotly` (heatmap et CCI interactives) |
+| Tableaux | `DT` |
+| Rapport PDF | `rmarkdown` / `quarto` paramétré |
+| Export ODS/XLSX | `writexl` / `openxlsx`, `readODS::write_ods` |
+| Assistant, niveau 2 (optionnel) | `ellmer` : API d'Anthropic, modèle Claude Haiku 5.5 (`claude-haiku-5-5`) ; repli possible sur un modèle local via Ollama |
+
+**Organisation du code :** un module Shiny par étape (`mod_etape0.R` … `mod_etape5.R`), avec un objet réactif partagé qui porte les données préparées et les modèles.
+
+## 9. Livrables
+
+1. L'application Shiny (code source).
+2. Un gabarit de fichier d'entrée.
+3. Un modèle de rapport PDF pour la personne enseignante et un modèle de rapport individuel pour les personnes étudiantes.
+4. Un jeu de données fictif pour tester l'application.
+5. Un court guide d'utilisation.
+6. La base de règles documentée de l'assistant d'interprétation (niveau 1).
+
+## 10. Points à clarifier
+
+| # | Point | Question |
+|---|---|---|
+| 1 | Étape 4, « Passer à l'onglet 7 » | Le plan compte 6 étapes (0 à 5). Existe-t-il une étape 6 ou 7 prévue (par exemple, comparaison des groupes) ? |
+| 2 | Rapports étudiants | Le contenu proposé à l'étape 5.3 convient-il ? Faut-il y inclure les scores TRI (θ), qui sont difficiles à interpréter pour un étudiant, ou seulement les niveaux, les descripteurs et un score par compétence ? Faut-il situer l'étudiant par rapport au groupe ? |

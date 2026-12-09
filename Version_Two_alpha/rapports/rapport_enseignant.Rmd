@@ -1,0 +1,125 @@
+---
+title: "Rapport d'analyse de la grille d'évaluation"
+subtitle: "`r params$R$fichier`"
+date: "`r format(Sys.Date(), '%d %B %Y')`"
+lang: fr
+params:
+  R: NULL
+  elements: NULL
+  format: "pdf"
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = FALSE, message = FALSE, warning = FALSE, fig.width = 10, fig.height = 4.5)
+library(ggplot2)
+options(knitr.kable.NA = "")
+R <- params$R
+el <- params$elements
+a <- function(x) x %in% el
+kb <- function(df, digits = 2) {
+  if (is.null(df) || !nrow(df)) return(cat("*Aucun élément.*\n\n"))
+  df <- as.data.frame(df, check.names = FALSE)
+  for (j in seq_along(df)) if (is.list(df[[j]])) df[[j]] <- vapply(df[[j]], function(v) paste(sprintf("%.2f", v), collapse = " ; "), "")
+  print(knitr::kable(df, digits = digits, row.names = FALSE))
+  cat("\n\n")
+}
+```
+
+```{r, results='asis'}
+cat("**Version :** ", R$version, " — **Analyse effectuée le :** ", format(Sys.time(), "%Y-%m-%d %H:%M"), "\n\n", sep = "")
+```
+
+```{r, results='asis', eval=a("structure")}
+cat("# Structure de l'échelle descriptive\n\n")
+kb(R$structure)
+cat("## Critères et compétences\n\n"); kb(R$grille)
+cat("## Distribution des niveaux par critère\n\n"); kb(R$distribution)
+```
+
+```{r, results='asis', eval=a("qualite")}
+cat("# Rapport sur la qualité\n\n")
+cat("## Décisions prises (journal)\n\n"); kb(R$journal)
+cat("## Cas problèmes signalés à l'étape 0\n\n")
+kb(if (!is.null(R$cas) && nrow(R$cas)) data.frame(Cible = R$cas$cible, Objet = R$cas$etiquette, Problème = R$cas$probleme, Valeur = R$cas$valeur, check.names = FALSE) else NULL)
+cat("## Constats et recommandations de révision (assistant à règles)\n\n")
+kb(R$regles[, c("Étape", "Cible", "Constat", "Piste")])
+if (!is.null(R$llm) && nrow(R$llm)) {
+  cat("## Suggestions générées par IA\n\n*Ces suggestions ont été générées par un modèle de langage à partir de statistiques agrégées et des libellés de la grille. Elles doivent être examinées avant toute décision.*\n\n")
+  kb(R$llm)
+}
+```
+
+```{r, results='asis', eval=a("tct")}
+cat("# Théorie classique des tests (TCT)\n\n")
+kb(R$tct$alpha)
+kb(R$tct$tableau)
+if (!is.null(R$cor_ce)) {
+  cat("## Corrélations entre critères d'une même compétence\n\n")
+  cat("Méthode : ", R$methode_cor, "\n\n", sep = "")
+  for (cp in names(R$cor_ce)) {
+    cat("### ", cp, "\n\n", sep = "")
+    r <- R$cor_ce[[cp]]$r
+    if (is.null(r)) { cat("*", R$cor_ce[[cp]]$note, "*\n\n"); next }
+    rf <- ifelse(is.na(r), "—", formatC(r, digits = 2, format = "f"))
+    rf[upper.tri(rf)] <- ""
+    kb(data.frame(CE = rownames(r), rf, check.names = FALSE, row.names = NULL))
+    if (!is.null(R$cor_ce[[cp]]$note)) cat("*", R$cor_ce[[cp]]$note, "*\n\n")
+  }
+}
+if (!is.null(R$cor_comp)) {
+  cat("## Corrélations entre compétences (scores observés en %)\n\n")
+  kb(R$cor_comp$tableau)
+  cat("*La corrélation corrigée pour l'atténuation divise r par la racine du produit des alphas ; une valeur proche de 1 suggère que les deux compétences ne se distinguent pas.*\n\n")
+}
+```
+
+```{r, results='asis', eval=a("tri") && !is.null(R$tri)}
+cat("# Théorie de la réponse aux items (GRM)\n\n")
+cat("Modèle : ", if (R$tri$ajust_info$D > 1) "une dimension par compétence (dimensions corrélées)" else "unidimensionnel",
+    " — méthode ", R$tri$ajust_info$methode, " — convergence : ", ifelse(R$tri$ajust_info$converge, "oui", "non"), "\n\n", sep = "")
+if (length(R$tri$drapeaux_modele)) cat(paste0("- (!) ", R$tri$drapeaux_modele, collapse = "\n"), "\n\n")
+cat("## Paramètres des items\n\n"); kb(tableau_parametres(R$tri$par))
+cat("## Corrélations entre compétences\n\n"); kb(R$tri$cors)
+cat("## Ajustement\n\n"); kb(R$tri$global, 3); kb(R$tri$fit$tableau, 3)
+if (!is.null(R$tri$fit$note)) cat("*", R$tri$fit$note, "*\n\n")
+cat("## Fidélité marginale par compétence\n\n"); kb(R$tri$theta$fiabilite)
+if (!is.null(R$tri$comparaison)) { cat("## Comparaison avec le modèle unidimensionnel\n\n"); kb(R$tri$comparaison, 3) }
+```
+
+```{r, eval=a("tri") && !is.null(R$tri)}
+ggplot(information_competences(R$tri$par), aes(theta, info, colour = Compétence)) + geom_line(linewidth = 1) +
+  labs(x = "θ", y = "Information", title = "Information par compétence") + theme_minimal()
+```
+
+```{r, results='asis', eval=a("items") && !is.null(R$tri)}
+cat("# Critères problématiques (TRI)\n\n")
+kb(R$tri$drapeaux[R$tri$drapeaux$Drapeaux != "", ])
+```
+
+```{r, eval=a("cci") && !is.null(R$tri), fig.height=6}
+cc <- do.call(rbind, lapply(seq_len(nrow(R$tri$par)), function(i) {
+  x <- courbes_item(R$tri$par[i, ], R$tri$categories[[i]], R$struct$niveaux)$prob
+  x$CE <- R$tri$par$CE[i]; x }))
+cc$CE <- factor(cc$CE, levels = R$tri$par$CE)
+ggplot(cc, aes(theta, p, colour = niveau)) + geom_line() + facet_wrap(~CE) +
+  labs(x = "θ (compétence du critère)", y = "Probabilité", colour = "Niveau", title = "Courbes caractéristiques des critères") + theme_minimal()
+```
+
+```{r, results='asis', eval=a("fdi") && !is.null(R$fdi$tableau)}
+cat("# Fonctionnement différentiel des items (FDI) selon le groupe\n\n")
+cat("Effectifs : ", paste(names(R$fdi$tailles), R$fdi$tailles, sep = " = ", collapse = " ; "), "\n\n")
+if (length(R$fdi$alertes)) cat(paste0("- (!) ", R$fdi$alertes, collapse = "\n"), "\n\n")
+kb(R$fdi$tableau, 3)
+if (!is.null(R$fdi$paires)) kb(R$fdi$paires, 3)
+```
+
+```{r, eval=a("heatmap"), fig.height=7}
+h <- donnees_heatmap(R$da, R$struct)
+ggplot(h, aes(CE, Étudiant, fill = Niveau)) + geom_tile() + scale_fill_brewer(palette = "RdYlGn", na.value = "grey85") +
+  theme_minimal() + theme(axis.text.y = element_blank()) + labs(title = "Niveaux obtenus (étudiants triés par score)")
+```
+
+```{r, results='asis', eval=a("scores")}
+cat("# Scores des étudiants\n\n")
+kb(R$scores)
+```
